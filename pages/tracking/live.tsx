@@ -11,11 +11,14 @@ const TrackMap = dynamic(() => import("@/components/Tracking/TrackMap"), { ssr: 
 
 type Alert = { _id: string; type: string; severity: string; message: string; createdAt: string };
 type Live = { day: string; rows: HealthRow[]; trips: Trip[]; sites: Site[]; alerts: Alert[] };
+type LiveEvent = { staffId: string; lastSeenAt: string; lastPing: NonNullable<HealthRow["device"]>["lastPing"] | null; health: Record<string, any> | null };
 
-// Live positions, trip trails and phone health. Uploads are batched every 1–2 min,
-// so polling every 20 s keeps the map well inside the 2-minute target.
+// Live positions, trip trails and phone health. Each phone upload (every ~15 s outside the
+// factory, every minute inside) arrives over the stream and moves its marker at once; the
+// 20 s poll still refreshes statuses, trips and alerts, and covers a dropped stream.
 const LivePage = () => {
-  const { api, ready } = useTrackingApi();
+  const { api, ready, token } = useTrackingApi();
+  const [streaming, setStreaming] = useState(false);
   const [live, setLive] = useState<Live | null>(null);
   const [asking, setAsking] = useState<string | null>(null);
 
@@ -34,6 +37,54 @@ const LivePage = () => {
     const t = setInterval(load, 20000);
     return () => clearInterval(t);
   }, [load]);
+
+  useEffect(() => {
+    if (!token) return;
+    const ctrl = new AbortController();
+    const apply = (e: LiveEvent) =>
+      setLive((l) =>
+        l && {
+          ...l,
+          rows: l.rows.map((r) =>
+            r.staffId === e.staffId && r.device
+              ? { ...r, device: { ...r.device, lastSeenAt: e.lastSeenAt, ...(e.lastPing && { lastPing: e.lastPing }), ...(e.health && { health: e.health }) } }
+              : r
+          ),
+        }
+      );
+    (async () => {
+      let wait = 1000;
+      while (!ctrl.signal.aborted) {
+        try {
+          // fetch, not EventSource: the stream needs the Bearer header.
+          const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/admin/live/stream`, { headers: { Authorization: `Bearer ${token}` }, signal: ctrl.signal });
+          if (!res.ok || !res.body) throw new Error(`stream ${res.status}`);
+          setStreaming(true);
+          wait = 1000;
+          const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+          let buf = "";
+          for (;;) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buf += value;
+            let i;
+            while ((i = buf.indexOf("\n\n")) >= 0) {
+              const msg = buf.slice(0, i);
+              buf = buf.slice(i + 2);
+              if (msg.startsWith("data: ")) apply(JSON.parse(msg.slice(6)));
+            }
+          }
+        } catch {
+          /* dropped (deploy, network, expired token): retry; the poll's token refresh gives a new token */
+        }
+        setStreaming(false);
+        if (ctrl.signal.aborted) break;
+        await new Promise((r) => setTimeout(r, wait));
+        wait = Math.min(wait * 2, 30000);
+      }
+    })();
+    return () => ctrl.abort();
+  }, [token]);
 
   // Silent push: the phone takes a GPS fix now and uploads (shift hours, checked-in staff only).
   const refresh = async (r: HealthRow) => {
@@ -106,13 +157,14 @@ const LivePage = () => {
             const p = r.device!.lastPing!;
             const h = r.device!.health || {};
             return {
+              id: r.staffId,
               lat: p.lat,
               lng: p.lng,
               color: colorOf.get(r.staffId) || "#2563eb",
               ring: HEALTH_DOT[r.status],
               text: esc(initials(r.name)),
               label: r.name,
-              popup: `<b>${esc(r.name)}</b><br/>${p.mode === "road" ? "On trip" : "At factory"} · ${esc(ago(p.ts))}<br/>Battery ${
+              popup: `<b>${esc(r.name)}</b><br/>${p.mode === "road" ? "On trip" : "At factory"} · ${esc(ago(p.ts))}${p.acc != null ? ` · ±${Math.round(p.acc)} m` : ""}<br/>Battery ${
                 h.battery != null ? Math.round(h.battery * 100) + "%" : "—"
               }${h.charging ? " (charging)" : ""}<br/>${esc(r.reasons.join(", "))}`,
             };
@@ -131,7 +183,7 @@ const LivePage = () => {
     <Wrapper>
       <PageTitle
         title="Live tracking"
-        sub={live ? `${live.day} · refreshes every 20 s` : "Loading…"}
+        sub={live ? `${live.day} · ${streaming ? "live" : "refreshes every 20 s"}` : "Loading…"}
         right={
           <div className="flex flex-wrap gap-2 text-sm">
             {Object.entries(counts).map(([s, n]) => (

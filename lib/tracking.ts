@@ -12,7 +12,7 @@ export function useTrackingApi() {
     [token]
   );
   useRefreshTokenRotation(api);
-  return { api, ready: !!token };
+  return { api, ready: !!token, token };
 }
 
 export const errMsg = (e: unknown) =>
