@@ -36,6 +36,27 @@ export const authOptions = {
         }
       },
     }),
+    // Passkey sign-in: the browser already signed the backend's challenge; the backend checks
+    // it and replies with the same tokens as the OTP route.
+    CredentialsProvider({
+      id: "passkey",
+      name: "Passkey",
+      credentials: {
+        challengeId: { label: "Challenge", type: "text" },
+        response: { label: "Response", type: "text" },
+      },
+      async authorize(credentials) {
+        try {
+          const { data } = await axios.post(process.env.NEXT_PUBLIC_API_URL + "/auth/passkey/login/verify", {
+            challengeId: credentials?.challengeId,
+            response: JSON.parse(credentials?.response || "null"),
+          });
+          return data?.accessToken ? data : null;
+        } catch {
+          return null;
+        }
+      },
+    }),
   ],
   session: {
     strategy: "jwt",

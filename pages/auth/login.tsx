@@ -1,9 +1,10 @@
+import { browserSupportsWebAuthn, startAuthentication } from "@simplewebauthn/browser";
 import axios from "axios";
 import { setCookie } from "cookies-next";
 import { signIn } from "next-auth/react";
 import Image from "next/image";
 import { useRouter } from "next/router";
-import React, { ChangeEvent, useState } from "react";
+import React, { ChangeEvent, useEffect, useState } from "react";
 import toast from "react-hot-toast";
 import OTPInput from "react-otp-input";
 
@@ -14,6 +15,28 @@ const Login = () => {
   const [loading, setLoading] = useState(false);
 
   const router = useRouter();
+  const [canPasskey, setCanPasskey] = useState(false);
+  useEffect(() => setCanPasskey(browserSupportsWebAuthn()), []);
+
+  // Passkey: the backend issues a challenge, the device signs it after Face ID / fingerprint /
+  // screen lock, and next-auth's "passkey" provider exchanges the signature for tokens.
+  const handlePasskey = async () => {
+    setLoading(true);
+    try {
+      const { data } = await axios.post(process.env.NEXT_PUBLIC_API_URL + "/auth/passkey/login/options");
+      const response = await startAuthentication({ optionsJSON: data.options });
+      const res = await signIn("passkey", { challengeId: data.challengeId, response: JSON.stringify(response), redirect: false });
+      if (!res?.ok || res.error) throw new Error("This passkey isn't registered for an admin account.");
+      toast.success("Signed in");
+      router.push("/");
+    } catch (e: any) {
+      // NotAllowedError: the person closed the prompt or it timed out; no need for a red error.
+      if (e?.name === "NotAllowedError") toast("Passkey sign-in cancelled");
+      else toast.error(e?.response?.data?.error?.message || e?.message || "Passkey sign-in failed");
+    } finally {
+      setLoading(false);
+    }
+  };
 
   //   SEND OTP REQUEST TO SERVER
   const handleOnRequestOtp = async () => {
@@ -142,6 +165,22 @@ const Login = () => {
         >
           {hasSentOTP ? "Verify OTP" : "Send OTP"}
         </button>
+        {canPasskey && !hasSentOTP && (
+          <>
+            <div className="my-4 flex items-center gap-3 text-xs text-gray-400">
+              <span className="h-px flex-1 bg-gray-200" />
+              or
+              <span className="h-px flex-1 bg-gray-200" />
+            </div>
+            <button
+              onClick={handlePasskey}
+              disabled={loading}
+              className="rounded-lg border border-gray-300 p-3 font-medium text-gray-800 hover:bg-gray-50 disabled:opacity-70"
+            >
+              Sign in with a passkey
+            </button>
+          </>
+        )}
       </div>
     </div>
   );
