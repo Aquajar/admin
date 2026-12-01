@@ -1,4 +1,5 @@
 import { browserSupportsWebAuthn, startAuthentication } from "@simplewebauthn/browser";
+import { markPasskeyDone } from "@/lib/passkey";
 import axios from "axios";
 import { setCookie } from "cookies-next";
 import { signIn } from "next-auth/react";
@@ -27,11 +28,13 @@ const Login = () => {
       const response = await startAuthentication({ optionsJSON: data.options });
       const res = await signIn("passkey", { challengeId: data.challengeId, response: JSON.stringify(response), redirect: false });
       if (!res?.ok || res.error) throw new Error("This passkey isn't registered for an admin account.");
+      markPasskeyDone();
       toast.success("Signed in");
       router.push("/");
     } catch (e: any) {
       // NotAllowedError: the person closed the prompt or it timed out; no need for a red error.
-      if (e?.name === "NotAllowedError") toast("Passkey sign-in cancelled");
+      // Also what browsers report when this device has no passkey for the site yet.
+      if (e?.name === "NotAllowedError") toast("No passkey used. Sign in with an SMS code once and you'll be offered one.", { duration: 6000 });
       else toast.error(e?.response?.data?.error?.message || e?.message || "Passkey sign-in failed");
     } finally {
       setLoading(false);

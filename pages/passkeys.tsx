@@ -2,7 +2,8 @@ import Wrapper from "@/components/Wrapper";
 import { PageTitle } from "@/components/Tracking/Bits";
 import { Button } from "@/components/ui/button";
 import { errMsg, useTrackingApi } from "@/lib/tracking";
-import { browserSupportsWebAuthn, startRegistration } from "@simplewebauthn/browser";
+import { addPasskey, deviceName } from "@/lib/passkey";
+import { browserSupportsWebAuthn } from "@simplewebauthn/browser";
 import React, { useCallback, useEffect, useState } from "react";
 import toast from "react-hot-toast";
 
@@ -17,6 +18,7 @@ const PasskeysPage = () => {
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [supported, setSupported] = useState(true);
+  const [suggested, setSuggested] = useState("");
 
   const load = useCallback(async () => {
     if (!ready) return;
@@ -30,22 +32,23 @@ const PasskeysPage = () => {
 
   useEffect(() => {
     setSupported(browserSupportsWebAuthn());
+    setSuggested(deviceName());
     load();
   }, [load]);
 
   const add = async () => {
     setBusy(true);
     try {
-      const { data: optionsJSON } = await api.post("/auth/passkey/register/options");
-      const response = await startRegistration({ optionsJSON });
-      await api.post("/auth/passkey/register/verify", { response, name: name.trim() || "Passkey" });
-      toast.success("Passkey added. You can sign in with it next time.");
-      setName("");
-      load();
+      const r = await addPasskey(api, name);
+      if (r === "cancelled") toast("Cancelled");
+      else if (r === "exists") toast.error("This device already has a passkey for your account.");
+      else {
+        toast.success("Passkey added. You can sign in with it next time.");
+        setName("");
+        load();
+      }
     } catch (e: any) {
-      if (e?.name === "NotAllowedError") toast("Cancelled");
-      else if (e?.name === "InvalidStateError") toast.error("This device already has a passkey for your account.");
-      else toast.error(e?.response ? errMsg(e) : e?.message || "Couldn't add the passkey");
+      toast.error(e?.response ? errMsg(e) : e?.message || "Couldn't add the passkey");
     } finally {
       setBusy(false);
     }
@@ -76,7 +79,7 @@ const PasskeysPage = () => {
             id="pk-name"
             value={name}
             onChange={(e) => setName(e.target.value)}
-            placeholder="e.g. Office laptop, My iPhone"
+            placeholder={suggested}
             maxLength={60}
             className="flex-1 rounded-md border border-gray-300 px-3 py-2 text-sm"
           />
