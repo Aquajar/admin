@@ -809,6 +809,7 @@ const Invoice = () => {
                     dateFormat={"dd/MM/yyyy"}
                     className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm outline-none transition-colors focus:ring-1 focus:ring-ring"
                     selected={startDate}
+                    maxDate={new Date()} // a sale can't be in the future; stops picking "16 Dec" when 16 Nov was meant
                     onChange={(date) => {
 
                       if (!date) return
