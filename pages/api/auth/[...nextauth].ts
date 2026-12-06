@@ -2,6 +2,12 @@ import axios from "axios";
 import NextAuth from "next-auth";
 import CredentialsProvider from "next-auth/providers/credentials";
 
+// The API sees this server, not the browser: pass on the browser's IP and user agent for the login history.
+const clientHeaders = (req: any) => ({
+  "x-client-ip": String(req?.headers?.["x-forwarded-for"] || "").split(",")[0].trim(),
+  "x-client-ua": String(req?.headers?.["user-agent"] || ""),
+});
+
 export const authOptions = {
   // Configure one or more authentication providers
   providers: [
@@ -23,6 +29,7 @@ export const authOptions = {
           const { data } = await axios.post(URL, payload, {
             headers: {
               "Content-Type": "application/json",
+              ...clientHeaders(req),
             },
           });
           if (data) {
@@ -45,12 +52,13 @@ export const authOptions = {
         challengeId: { label: "Challenge", type: "text" },
         response: { label: "Response", type: "text" },
       },
-      async authorize(credentials) {
+      async authorize(credentials, req) {
         try {
-          const { data } = await axios.post(process.env.NEXT_PUBLIC_API_URL + "/auth/passkey/login/verify", {
-            challengeId: credentials?.challengeId,
-            response: JSON.parse(credentials?.response || "null"),
-          });
+          const { data } = await axios.post(
+            process.env.NEXT_PUBLIC_API_URL + "/auth/passkey/login/verify",
+            { challengeId: credentials?.challengeId, response: JSON.parse(credentials?.response || "null") },
+            { headers: clientHeaders(req) }
+          );
           return data?.accessToken ? data : null;
         } catch {
           return null;
@@ -60,7 +68,8 @@ export const authOptions = {
   ],
   session: {
     strategy: "jwt",
-    maxAge: 24 * 60 * 60 * 30,
+    // Matches the API's admin refresh token: 7 days without use signs this browser out.
+    maxAge: 7 * 24 * 60 * 60,
   },
   callbacks: {
     async jwt({

@@ -7,8 +7,7 @@ export const OFFER_KEY = "aquajar.passkeyOffer";
 export const markPasskeyDone = () => localStorage.setItem(OFFER_KEY, "done");
 
 // "Chrome on Mac", "Safari on iPhone": a default name so passkeys can be told apart.
-export function deviceName() {
-  const ua = navigator.userAgent;
+export function deviceName(ua = navigator.userAgent) {
   const os = /iPhone/.test(ua) ? "iPhone" : /iPad/.test(ua) ? "iPad" : /Android/.test(ua) ? "Android" : /Mac/.test(ua) ? "Mac" : /Windows/.test(ua) ? "Windows" : "this device";
   const browser = /Edg\//.test(ua) ? "Edge" : /Chrome\//.test(ua) ? "Chrome" : /Firefox\//.test(ua) ? "Firefox" : /Safari\//.test(ua) ? "Safari" : "Browser";
   return `${browser} on ${os}`;

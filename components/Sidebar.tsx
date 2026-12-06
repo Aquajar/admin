@@ -4,7 +4,7 @@ import axios from "axios";
 import Link from "next/link";
 import { useRouter } from "next/router";
 import React, { useEffect } from "react";
-import { KeyRound, LogOut } from "lucide-react";
+import { KeyRound, LogOut, MonitorSmartphone } from "lucide-react";
 import {
   Sidebar,
   SidebarContent,
@@ -136,10 +136,18 @@ const AppSidebar = () => {
             </SidebarMenuButton>
           </SidebarMenuItem>
           <SidebarMenuItem>
+            <SidebarMenuButton asChild isActive={isActive("/sessions")} tooltip="Sessions">
+              <Link href="/sessions">
+                <MonitorSmartphone />
+                <span>Sessions</span>
+              </Link>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+          <SidebarMenuItem>
             <SidebarMenuButton
               tooltip="Logout"
               onClick={async () => {
-                // Revoke the refresh token on the server too; clearing the cookie alone leaves it valid for 45 days.
+                // End this device's session on the server too; clearing the cookie alone leaves it valid for 7 days.
                 const refreshToken = (await getSession())?.user.refreshToken;
                 if (refreshToken)
                   await axios
