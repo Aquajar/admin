@@ -149,11 +149,15 @@ const LogStatus = ({ log }: { log: VehicleLog }) => (
   </Pill>
 );
 
-type Tab = "all" | "pending" | "attention" | "approved" | "rejected";
+// A saved entry whose Return is still 0, the default: the jars back were never entered.
+const noReturn = (l: VehicleLog) => !l.virtual && !Number(l.returned);
+
+type Tab = "all" | "pending" | "attention" | "noreturn" | "approved" | "rejected";
 const TABS: { key: Tab; label: string }[] = [
   { key: "all", label: "All" },
   { key: "pending", label: "To review" },
   { key: "attention", label: "Needs attention" },
+  { key: "noreturn", label: "Return 0" },
   { key: "approved", label: "Approved" },
   { key: "rejected", label: "Rejected" },
 ];
@@ -327,10 +331,13 @@ const VehicleLogPage = () => {
         ? monthRows
         : tab === "attention"
           ? monthRows.filter(needsAttention)
+          : tab === "noreturn"
+            ? monthRows.filter(noReturn)
           : monthRows.filter((l) => (l.status || "approved") === tab);
   const counts: Partial<Record<Tab, number>> = {
     pending: pendingRows.length,
     attention: monthRows.filter(needsAttention).length,
+    noreturn: monthRows.filter(noReturn).length,
   };
 
   // Totals follow the rows on screen; rejected trips only count on their own tab.
@@ -535,7 +542,8 @@ const VehicleLogPage = () => {
                 {shown.map((log, idx) => {
                   const pending = log.status === "pending";
                   // Row tint doubles as the sticky actions cell's background.
-                  const rowBg = pending ? "bg-amber-50" : "bg-white";
+                  const zero = noReturn(log);
+                  const rowBg = zero ? "bg-red-50" : pending ? "bg-amber-50" : "bg-white";
                   return (
                     <TableRow
                       key={log._id}
@@ -610,7 +618,12 @@ const VehicleLogPage = () => {
                         )}
                       </TableCell>
                       <TableCell className="px-3 py-3 text-right text-[#0A0A0A]">{log.out ?? "—"}</TableCell>
-                      <TableCell className="px-3 py-3 text-right text-[#0A0A0A]">{log.returned}</TableCell>
+                      <TableCell
+                        title={zero ? "Return not entered" : undefined}
+                        className={`px-3 py-3 text-right ${zero ? "font-semibold text-[#DC2626]" : "text-[#0A0A0A]"}`}
+                      >
+                        {log.returned}
+                      </TableCell>
                       <TableCell
                         className={`px-3 py-3 text-right ${
                           log.engaged < 0 ? "text-[#DC2626]" : "text-[#0A0A0A]"

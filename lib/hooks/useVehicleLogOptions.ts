@@ -3,12 +3,13 @@ import { Session } from "next-auth";
 import useAxiosInstance from "@/lib/hooks/useAxiosInstance";
 import { Area, Staff } from "@/types/types";
 
-// Area names (from /area) and active-staff names (from /staff?status=active),
+// Location names (areas from /area plus active delivery sites such as KPIL Site,
+// the same list the staff app offers) and active-staff names (from /staff?status=active),
 // cached in the browser (localStorage, 7-day TTL) so the Add-Log form's
 // dropdowns are instant and survive reloads.
 
 const TTL = 1000 * 60 * 60 * 24 * 7; // 7 days
-const AREA_KEY = "vlog_area_names";
+const AREA_KEY = "vlog_area_names_v2"; // v2: delivery sites added; a new key drops the old cached list
 const STAFF_KEY = "vlog_staff_names";
 
 const readCache = (key: string): string[] | null => {
@@ -66,7 +67,12 @@ export default function useVehicleLogOptions(session: Session | null): Options {
       try {
         const base = process.env.NEXT_PUBLIC_API_URL;
         const [areaRes, staffRes] = await Promise.all([
-          cachedAreas ? null : axiosInstance.get(`${base}/area/all`),
+          cachedAreas
+            ? null
+            : Promise.all([
+                axiosInstance.get(`${base}/area/all`),
+                axiosInstance.get(`${base}/admin/sites`).catch(() => null),
+              ]),
           cachedStaff
             ? null
             : axiosInstance.get(`${base}/staff?status=active`),
@@ -75,9 +81,14 @@ export default function useVehicleLogOptions(session: Session | null): Options {
         if (cancelled) return;
 
         if (areaRes) {
-          const names = uniqSorted((areaRes.data as Area[]).map((a) => a?.name));
+          const [areas, sites] = areaRes;
+          const siteNames = ((sites?.data?.sites || []) as { name: string; type: string; active: boolean }[])
+            .filter((x) => x.active && x.type !== "factory")
+            .map((x) => x.name);
+          const names = uniqSorted([...(areas.data as Area[]).map((a) => a?.name), ...siteNames]);
           setAreaNames(names);
-          writeCache(AREA_KEY, names);
+          // Cache only a full list, so a failed sites call is retried next visit.
+          if (sites) writeCache(AREA_KEY, names);
         }
         if (staffRes) {
           const names = uniqSorted(
