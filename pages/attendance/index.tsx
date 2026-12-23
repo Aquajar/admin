@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSession } from "next-auth/react";
 import { useRouter } from "next/router";
 import toast from "react-hot-toast";
@@ -96,22 +96,28 @@ const AttendancePage = () => {
     y: number;
   } | null>(null);
 
+  // Only the latest request may fill the grid: switching month while one loads must not
+  // let the slower, older reply land under the new month's name.
+  const latest = useRef(0);
   const fetchData = useCallback(
     async (y: number, m: number) => {
       if (!session) return;
+      const req = ++latest.current;
       setLoading(true);
       try {
         const { data } = await axiosInstance.get<AttendanceResponse>(
           `${base}/attendance?year=${y}&month=${m}`
         );
+        if (req !== latest.current) return;
         setRows(data.rows || []);
         setDaysInMonth(data.daysInMonth || 31);
         setLoaded({ year: data.year || y, month: data.month || m });
       } catch (error) {
+        if (req !== latest.current) return;
         console.error(error);
         toast.error("Failed to load attendance");
       } finally {
-        setLoading(false);
+        if (req === latest.current) setLoading(false);
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useSession } from "next-auth/react";
 import toast from "react-hot-toast";
 import { RefreshCw, Loader2 } from "lucide-react";
@@ -52,16 +52,20 @@ const PayrollPage = () => {
   const [rows, setRows] = useState<PayrollRow[]>([]);
   const [loading, setLoading] = useState(false);
 
+  // Only the latest request may fill the table (an older month's slower reply is dropped).
+  const latest = useRef(0);
   const load = async () => {
+    const req = ++latest.current;
     setLoading(true);
     try {
       const { data } = await axiosInstance.get(`${base}/attendance/payroll?year=${year}&month=${month}`);
-      setRows(data.rows || []);
+      if (req === latest.current) setRows(data.rows || []);
     } catch (error) {
+      if (req !== latest.current) return;
       console.error(error);
       toast.error("Failed to load payroll");
     } finally {
-      setLoading(false);
+      if (req === latest.current) setLoading(false);
     }
   };
 
