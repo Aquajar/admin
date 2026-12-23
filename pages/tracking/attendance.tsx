@@ -23,7 +23,7 @@ type Sheet = { month: string; daysInMonth: number; rows: Row[]; locked: boolean 
 const inr = (n: number) => "₹" + Math.round(n || 0).toLocaleString("en-IN");
 const CELL: Record<string, string> = { "1": "bg-green-100 text-green-800", "0.5": "bg-amber-100 text-amber-800", "0": "text-gray-300", H: "bg-sky-100 text-sky-800" };
 
-// Trip-based attendance (design 14): approved trips per day → 0, ½ or 1 day;
+// Trip-based attendance (design 14): trips per day (approved + pending, as on the Attendance page) → 0, ½ or 1 day;
 // payout = salary ÷ 30 × payable days. Locking a finished month freezes trips and values.
 const TripAttendance = () => {
   const { api, ready } = useTrackingApi();
@@ -93,7 +93,7 @@ const TripAttendance = () => {
     <Wrapper>
       <PageTitle
         title="Trip attendance and payout"
-        sub="Approved vehicle-log trips: 1–2 = half day, 3+ = full day; holiday (H on the Attendance sheet) = full day. Pay per day = salary ÷ days in the month."
+        sub="Vehicle-log trips, approved or waiting for approval (not rejected, not 10 or fewer jars out): 1–2 = half day, 3+ = full day; holiday (H on the Attendance sheet) = full day. Pay per day = salary ÷ days in the month."
         right={
           <div className="flex flex-wrap items-center gap-2">
             <Input type="month" value={month} onChange={(e) => setMonth(e.target.value)} className="w-40" />
@@ -139,7 +139,7 @@ const TripAttendance = () => {
                   return (
                     <td
                       key={d}
-                      title={c ? (c.holiday ? "Holiday (paid)" : `${c.trips} approved trip(s)`) : ""}
+                      title={c ? (c.holiday ? "Holiday (paid)" : `${c.trips} trip(s)`) : ""}
                       className={`px-1 py-2 text-center ${c ? CELL[c.holiday ? "H" : String(c.value)] : ""}`}
                     >
                       {c ? (c.holiday ? "H" : c.value === 1 ? "P" : c.value === 0.5 ? "½" : "·") : ""}
