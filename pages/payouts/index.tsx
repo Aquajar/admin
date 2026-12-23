@@ -21,7 +21,18 @@ import {
   TrendingUp,
   TrendingDown,
   AlertTriangle,
+  Trash2,
 } from "lucide-react";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -130,11 +141,8 @@ const TypeBadge = ({ p }: { p: Payout }) =>
       <HandCoins size={12} /> Advance
     </span>
   ) : (
-    <span
-      className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-semibold text-blue-700 ring-1 ring-inset ring-blue-200"
-      title={p.settledBy ? "Paid as an advance, settled into a later salary" : undefined}
-    >
-      <Banknote size={12} /> Salary{p.settledBy ? " · was advance" : ""}
+    <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-semibold text-blue-700 ring-1 ring-inset ring-blue-200">
+      <Banknote size={12} /> Salary
     </span>
   );
 
@@ -207,6 +215,7 @@ const Payouts = () => {
   const [exporting, setExporting] = useState(false);
   const [openId, setOpenId] = useState<number | null>(null);
   const [changing, setChanging] = useState<string | null>(null);
+  const [toDelete, setToDelete] = useState<Payout | null>(null);
 
   // record-payout dialog
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -295,6 +304,20 @@ const Payouts = () => {
     }
   };
 
+  const remove = async (p: Payout) => {
+    setChanging(p._id);
+    try {
+      const { data } = await axiosInstance.delete(`${api}/payout/${p._id}`);
+      toast.success(`Payout deleted${data.released ? ` · ${data.released} payment${data.released === 1 ? "" : "s"} re-checked` : ""}`);
+      load();
+    } catch (e) {
+      toast.error("Could not delete the payout");
+    } finally {
+      setChanging(null);
+      setToDelete(null);
+    }
+  };
+
   const changeType = async (p: Payout, type: PayType) => {
     setChanging(p._id);
     try {
@@ -324,7 +347,6 @@ const Payouts = () => {
   const salaryTotal = sumBy(payouts, "salary");
   const advanceTotal = sumBy(payouts, "advance");
   const total = salaryTotal + advanceTotal;
-  const settledTotal = payouts.reduce((s, p) => s + (p.settledBy ? p.amount || 0 : 0), 0);
   const confirmed = payouts.filter((p) => p.receipt?.at).length;
   const awaiting = payouts.filter(isPending).length;
   const asked = confirmed + awaiting;
@@ -450,7 +472,7 @@ const Payouts = () => {
           </div>
           {val(<p className="mt-1.5 text-2xl font-semibold tracking-tight tabular-nums text-gray-900">{inr(salaryTotal)}</p>)}
           <p className="mt-1 text-xs text-gray-500">
-            {settledTotal ? `Includes ${inr(settledTotal)} of advances settled by salary` : `Paid as salary in ${monthName}`}
+            Paid as salary in {monthName}
           </p>
         </div>
         <div className={tile}>
@@ -703,16 +725,31 @@ const Payouts = () => {
                                     </div>
                                     <ReceiptStatus p={p} />
                                   </div>
-                                  <Button
-                                    variant="outline"
-                                    size="sm"
-                                    disabled={changing !== null}
-                                    onClick={() => changeType(p, typeOf(p) === "advance" ? "salary" : "advance")}
-                                    className="h-9 shrink-0 self-start"
-                                  >
-                                    {changing === p._id && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
-                                    Mark as {typeOf(p) === "advance" ? "salary" : "advance"}
-                                  </Button>
+                                  <div className="flex shrink-0 gap-2 self-start">
+                                    {/* A payment on or before a salary is salary by rule, so it has no type to change. */}
+                                    {!p.settledBy && (
+                                      <Button
+                                        variant="outline"
+                                        size="sm"
+                                        disabled={changing !== null}
+                                        onClick={() => changeType(p, typeOf(p) === "advance" ? "salary" : "advance")}
+                                        className="h-9"
+                                      >
+                                        {changing === p._id && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
+                                        Mark as {typeOf(p) === "advance" ? "salary" : "advance"}
+                                      </Button>
+                                    )}
+                                    <Button
+                                      variant="outline"
+                                      size="sm"
+                                      disabled={changing !== null}
+                                      onClick={() => setToDelete(p)}
+                                      aria-label={`Delete ${inr(p.amount)} paid on ${dayLabel(p.date)}`}
+                                      className="h-9 gap-1.5 text-red-600 hover:bg-red-50 hover:text-red-700"
+                                    >
+                                      <Trash2 size={15} /> Delete
+                                    </Button>
+                                  </div>
                                 </li>
                               ))}
                             </ul>
@@ -747,6 +784,43 @@ const Payouts = () => {
           )}
         </Table>
       </div>
+
+      {/* Delete payout confirmation */}
+      <AlertDialog open={!!toDelete} onOpenChange={(o) => !o && setToDelete(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete this payout?</AlertDialogTitle>
+            <AlertDialogDescription asChild>
+              <div className="space-y-2 text-sm text-gray-600">
+                {toDelete && (
+                  <p>
+                    {inr(toDelete.amount)} {typeOf(toDelete)} paid to <span className="font-medium capitalize text-gray-900">{toDelete.name}</span> on{" "}
+                    {dayLabel(toDelete.date)}. This can&rsquo;t be undone.
+                  </p>
+                )}
+                {toDelete && typeOf(toDelete) === "salary" && !toDelete.settledBy && (
+                  <p>Payments it had turned into salary become advances again, unless an earlier salary covers them.</p>
+                )}
+                {toDelete?.receipt?.at && <p>The staff member&rsquo;s receipt confirmation is deleted with it.</p>}
+              </div>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={changing !== null}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={changing !== null}
+              onClick={(e) => {
+                e.preventDefault();
+                if (toDelete) remove(toDelete);
+              }}
+              className="bg-red-600 hover:bg-red-700"
+            >
+              {changing ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Trash2 className="mr-2 h-4 w-4" />}
+              Delete
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {/* Record payout dialog */}
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
