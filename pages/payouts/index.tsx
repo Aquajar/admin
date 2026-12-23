@@ -15,7 +15,27 @@ import {
   CheckCircle2,
   Clock,
   MapPin,
+  Download,
+  FileSpreadsheet,
+  FileText,
+  TrendingUp,
+  TrendingDown,
+  AlertTriangle,
 } from "lucide-react";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { MonthTrend, StaffBreakdown, SALARY_COLOR, ADVANCE_COLOR, type MonthPoint } from "@/components/Payouts/PayoutCharts";
+import {
+  ADVANCE_RULE,
+  daysAfter,
+  exportAdvancePDF,
+  exportAdvanceXLSX,
+  type AdvanceReport,
+} from "@/components/Payouts/advanceReport";
 import {
   Dialog,
   DialogContent,
@@ -87,7 +107,6 @@ type StaffTotal = {
   count: number;
   pending: number;
 };
-type Summary = { total: number; salary: number; advance: number; pending: number };
 
 const inr = (n: number) => "₹" + Math.round(n || 0).toLocaleString("en-IN");
 const dayLabel = (d: string) =>
@@ -97,6 +116,12 @@ const timeLabel = (d: string) =>
   new Date(d).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 const isPending = (p: Payout) => !!p.notifiedAt && !p.receipt?.at;
 const typeOf = (p: Payout): PayType => p.type || "salary";
+const MON = MONTHS.map((m) => m.slice(0, 3));
+// Month in India, whatever the browser's time zone.
+const istMonth = (d: string) => new Date(new Date(d).getTime() + 5.5 * 3600000).getUTCMonth() + 1;
+const sumBy = (ps: Payout[], t: PayType) => ps.reduce((s, p) => s + (typeOf(p) === t ? p.amount || 0 : 0), 0);
+const shortDate = (d: string) =>
+  new Date(d).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "Asia/Kolkata" });
 
 // Text + colour, never colour alone.
 const TypeBadge = ({ p }: { p: Payout }) =>
@@ -177,7 +202,9 @@ const Payouts = () => {
   const [loading, setLoading] = useState(true);
   const [payouts, setPayouts] = useState<Payout[]>([]);
   const [byStaff, setByStaff] = useState<StaffTotal[]>([]);
-  const [sum, setSum] = useState<Summary>({ total: 0, salary: 0, advance: 0, pending: 0 });
+  const [yearPayouts, setYearPayouts] = useState<Payout[]>([]);
+  const [adv, setAdv] = useState<AdvanceReport | null>(null);
+  const [exporting, setExporting] = useState(false);
   const [openId, setOpenId] = useState<number | null>(null);
   const [changing, setChanging] = useState<string | null>(null);
 
@@ -193,10 +220,16 @@ const Payouts = () => {
     if (!session) return;
     setLoading(true);
     try {
-      const { data } = await axiosInstance.get(`${api}/payout?year=${year}&month=${month}`);
-      setPayouts(data.payouts || []);
-      setByStaff(data.byStaff || []);
-      setSum({ total: data.total || 0, salary: data.salary || 0, advance: data.advance || 0, pending: data.pending || 0 });
+      const [m, y, a] = await Promise.all([
+        axiosInstance.get(`${api}/payout?year=${year}&month=${month}`),
+        axiosInstance.get(`${api}/payout?year=${year}`),
+        // Kept apart so the page still loads if the backend has no /advances yet.
+        axiosInstance.get(`${api}/payout/advances`).catch(() => ({ data: null })),
+      ]);
+      setPayouts(m.data.payouts || []);
+      setByStaff(m.data.byStaff || []);
+      setYearPayouts(y.data.payouts || []);
+      setAdv(a.data);
     } catch (e) {
       toast.error("Failed to load payouts");
     } finally {
@@ -278,12 +311,80 @@ const Payouts = () => {
     }
   };
 
-  const tiles = [
-    { label: "Total paid", value: sum.total, sub: `${payouts.length} payment${payouts.length === 1 ? "" : "s"}`, Icon: Wallet, primary: true },
-    { label: "Salary", value: sum.salary, sub: "Includes settled advances", Icon: Banknote },
-    { label: "Advance", value: sum.advance, sub: "Not yet settled by a salary", Icon: HandCoins },
-    { label: "Awaiting confirmation", value: sum.pending, sub: "Payments staff haven’t confirmed", Icon: Clock, count: true },
-  ];
+  // This month by type: an advance settled by a salary counts as salary (user's choice).
+  const split = useMemo(() => {
+    const map = new Map<number, { salary: number; advance: number }>();
+    for (const p of payouts) {
+      const e = map.get(p.employeeID) || { salary: 0, advance: 0 };
+      e[typeOf(p)] += p.amount || 0;
+      map.set(p.employeeID, e);
+    }
+    return map;
+  }, [payouts]);
+  const salaryTotal = sumBy(payouts, "salary");
+  const advanceTotal = sumBy(payouts, "advance");
+  const total = salaryTotal + advanceTotal;
+  const settledTotal = payouts.reduce((s, p) => s + (p.settledBy ? p.amount || 0 : 0), 0);
+  const confirmed = payouts.filter((p) => p.receipt?.at).length;
+  const awaiting = payouts.filter(isPending).length;
+  const asked = confirmed + awaiting;
+
+  // Month-by-month for the selected year, up to the current month.
+  const trend: MonthPoint[] = useMemo(() => {
+    const last = year === now.getFullYear() ? now.getMonth() + 1 : 12;
+    const pts = Array.from({ length: last }, (_, i) => ({ month: i + 1, label: MON[i], salary: 0, advance: 0, total: 0 }));
+    for (const p of yearPayouts) {
+      const pt = pts[istMonth(p.date) - 1];
+      if (!pt) continue;
+      pt[typeOf(p)] += p.amount || 0;
+      pt.total += p.amount || 0;
+    }
+    return pts;
+  }, [yearPayouts, year]);
+  // shortcut: no comparison for January (would need last year's data), add a second fetch if it matters.
+  const prev = month > 1 ? trend[month - 2]?.total : undefined;
+  const paidStaff = byStaff
+    .map((s) => ({ name: s.name, ...(split.get(s.employeeID) || { salary: 0, advance: 0 }) }))
+    .map((s) => ({ ...s, total: s.salary + s.advance }))
+    .filter((s) => s.total > 0)
+    .sort((x, y) => y.total - x.total);
+
+  const openStaff = (adv?.staff || []).filter((s) => s.advances.length > 0);
+  const noAdvance = (adv?.staff || []).filter((s) => s.advances.length === 0 && s.active);
+  const maxOpen = Math.max(1, ...openStaff.map((s) => s.total));
+
+  const download = async (kind: "xlsx" | "pdf") => {
+    if (!adv) return;
+    setExporting(true);
+    try {
+      await (kind === "xlsx" ? exportAdvanceXLSX(adv) : exportAdvancePDF(adv));
+    } catch (e) {
+      toast.error("Could not build the report");
+    } finally {
+      setExporting(false);
+    }
+  };
+  const reportMenu = (label: string) => (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button variant="outline" className="h-11 gap-2" disabled={!adv || exporting}>
+          {exporting ? <Loader2 size={18} className="animate-spin" /> : <Download size={18} />}
+          {label}
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuItem onClick={() => download("xlsx")} className="cursor-pointer gap-2">
+          <FileSpreadsheet size={16} /> Excel (.xlsx)
+        </DropdownMenuItem>
+        <DropdownMenuItem onClick={() => download("pdf")} className="cursor-pointer gap-2">
+          <FileText size={16} /> PDF
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+  const val = (v: React.ReactNode) => (loading ? <Skeleton className="mt-2 h-8 w-28" /> : v);
+  const tile = "rounded-2xl border border-gray-200 bg-white p-4";
+  const monthName = MONTHS[month - 1];
 
   return (
     <Wrapper>
@@ -297,7 +398,7 @@ const Payouts = () => {
           >
             <ChevronLeft size={20} />
           </button>
-          <h1 className="min-w-[170px] text-center text-xl font-semibold text-gray-900">
+          <h1 className="min-w-[150px] text-center text-lg font-semibold text-gray-900">
             {MONTHS[month - 1]} {year}
           </h1>
           <button
@@ -309,34 +410,200 @@ const Payouts = () => {
             <ChevronRight size={20} />
           </button>
         </div>
-        <Button onClick={() => setDialogOpen(true)} className="h-11 gap-2">
-          <Plus size={18} />
-          Record payout
-        </Button>
+        <div className="flex gap-2">
+          {reportMenu("Advance report")}
+          <Button onClick={() => setDialogOpen(true)} className="h-11 gap-2">
+            <Plus size={18} />
+            Record payout
+          </Button>
+        </div>
       </div>
 
-      {/* Summary tiles */}
-      <div className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
-        {tiles.map(({ label, value, sub, Icon, primary, count }) => (
-          <div
-            key={label}
-            className={`rounded-2xl p-4 md:p-5 ${primary ? "bg-blue-600 text-white" : "border border-gray-200 bg-white"}`}
-          >
-            <div className="flex items-center gap-2">
-              <Icon size={18} className={primary ? "text-blue-100" : count && value ? "text-amber-600" : "text-gray-400"} />
-              <p className={`text-sm font-medium ${primary ? "text-blue-100" : "text-gray-500"}`}>{label}</p>
-            </div>
-            <p
-              className={`mt-2 text-2xl font-bold tabular-nums md:text-3xl ${
-                primary ? "" : count && value ? "text-amber-700" : "text-gray-900"
-              }`}
-            >
-              {loading ? "…" : count ? value : inr(value)}
-            </p>
-            <p className={`mt-1 text-xs ${primary ? "text-blue-100" : "text-gray-500"}`}>{sub}</p>
+      {/* Summary: this month, plus the advances still open today */}
+      <div className="mb-6 grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
+        <div className="col-span-2 rounded-2xl bg-blue-600 p-4 text-white md:col-span-1">
+          <div className="flex items-center gap-2 text-sm font-medium text-blue-100">
+            <Wallet size={18} /> Paid in {monthName}
           </div>
-        ))}
+          {val(<p className="mt-1.5 text-2xl font-semibold tracking-tight tabular-nums">{inr(total)}</p>)}
+          <p className="mt-1 flex flex-wrap items-center gap-1 text-xs text-blue-100">
+            {payouts.length} payment{payouts.length === 1 ? "" : "s"}
+            {prev !== undefined && !loading && (
+              <>
+                <span aria-hidden>·</span>
+                {/* A month in progress is compared by amount, not %, so it doesn't read as a drop. */}
+                {isCurrentMonth ? (
+                  <span>{MON[month - 2]} was {inr(prev)}</span>
+                ) : (
+                  <>
+                    {total >= prev ? <TrendingUp size={13} /> : <TrendingDown size={13} />}
+                    {inr(Math.abs(total - prev))} {total >= prev ? "more" : "less"} than {MON[month - 2]}
+                  </>
+                )}
+              </>
+            )}
+          </p>
+        </div>
+        <div className={tile}>
+          <div className="flex items-center gap-2 text-sm font-medium text-gray-500">
+            <Banknote size={18} style={{ color: SALARY_COLOR }} /> Salary paid
+          </div>
+          {val(<p className="mt-1.5 text-2xl font-semibold tracking-tight tabular-nums text-gray-900">{inr(salaryTotal)}</p>)}
+          <p className="mt-1 text-xs text-gray-500">
+            {settledTotal ? `Includes ${inr(settledTotal)} of advances settled by salary` : `Paid as salary in ${monthName}`}
+          </p>
+        </div>
+        <div className={tile}>
+          <div className="flex items-center gap-2 text-sm font-medium text-gray-500">
+            <HandCoins size={18} style={{ color: ADVANCE_COLOR }} /> Advances given
+          </div>
+          {val(<p className="mt-1.5 text-2xl font-semibold tracking-tight tabular-nums text-gray-900">{inr(advanceTotal)}</p>)}
+          <p className="mt-1 text-xs text-gray-500">
+            Paid in {monthName}, not yet settled by a salary
+          </p>
+        </div>
+        <div className="col-span-2 rounded-2xl border border-amber-200 bg-amber-50 p-4 md:col-span-1">
+          <div className="flex items-center gap-2 text-sm font-medium text-amber-800">
+            <HandCoins size={18} /> Open advances
+          </div>
+          {val(<p className="mt-1.5 text-2xl font-semibold tracking-tight tabular-nums text-amber-800">{inr(adv?.total || 0)}</p>)}
+          <p className="mt-1 text-xs text-amber-800">Today · {openStaff.length} staff, since their last salary</p>
+        </div>
+        <div className={`${tile} col-span-2 md:col-span-1`}>
+          <div className="flex items-center gap-2 text-sm font-medium text-gray-500">
+            <CheckCircle2 size={18} className={awaiting ? "text-amber-600" : "text-green-600"} /> Receipts
+          </div>
+          {val(
+            <p className="mt-1.5 text-2xl font-semibold tracking-tight tabular-nums text-gray-900">
+              {confirmed}
+              <span className="text-sm font-normal tracking-normal text-gray-500"> of {asked} confirmed</span>
+            </p>
+          )}
+          {asked > 0 && (
+            <div className="mt-2 flex h-1.5 overflow-hidden rounded-full bg-gray-100" aria-hidden>
+              <div className="bg-green-600" style={{ width: `${(confirmed / asked) * 100}%` }} />
+              <div className="bg-amber-400" style={{ width: `${(awaiting / asked) * 100}%` }} />
+            </div>
+          )}
+          <p className="mt-1.5 text-xs text-gray-500">
+            {awaiting ? `${awaiting} awaiting` : asked ? "All confirmed" : "None asked to confirm"}
+            {payouts.length - asked > 0 ? ` · ${payouts.length - asked} need no confirmation` : ""}
+          </p>
+        </div>
       </div>
+
+      {/* Charts */}
+      <div className="mb-6 grid gap-3 lg:grid-cols-5">
+        <section className={`${tile} lg:col-span-3`} aria-labelledby="trend-title">
+          <h2 id="trend-title" className="text-[15px] font-semibold text-gray-900">Payouts by month, {year}</h2>
+          <p className="mb-3 text-[13px] text-gray-500">Salary and advances paid each month. Click a bar to open that month.</p>
+          {loading ? (
+            <Skeleton className="h-[260px] w-full" />
+          ) : (
+            <MonthTrend
+              data={trend}
+              selected={month}
+              onSelect={(m) => {
+                setMonth(m);
+                setOpenId(null);
+              }}
+            />
+          )}
+        </section>
+        <section className={`${tile} lg:col-span-2`} aria-labelledby="staff-title">
+          <h2 id="staff-title" className="text-[15px] font-semibold text-gray-900">Who was paid in {monthName}</h2>
+          <p className="mb-3 text-[13px] text-gray-500">Per staff member, largest first.</p>
+          {loading ? (
+            <Skeleton className="h-[260px] w-full" />
+          ) : paidStaff.length ? (
+            <StaffBreakdown data={paidStaff} />
+          ) : (
+            <p className="py-16 text-center text-sm text-gray-500">No payouts in {monthName} {year} yet.</p>
+          )}
+        </section>
+      </div>
+
+      {/* Advances still open: the report */}
+      <section className="mb-6 rounded-2xl border border-amber-200 bg-white" aria-labelledby="open-title">
+        <div className="flex flex-col gap-3 border-b border-amber-100 p-4 md:flex-row md:items-start md:justify-between md:p-5">
+          <div>
+            <h2 id="open-title" className="text-[15px] font-semibold text-gray-900">
+              Advances since last salary <span className="font-normal text-gray-500">· as of today</span>
+            </h2>
+            <p className="mt-1 max-w-2xl text-[13px] text-gray-500">{ADVANCE_RULE}</p>
+          </div>
+          {reportMenu("Download report")}
+        </div>
+        {loading ? (
+          <div className="space-y-2 p-4">
+            <Skeleton className="h-12 w-full" />
+            <Skeleton className="h-12 w-full" />
+          </div>
+        ) : openStaff.length === 0 ? (
+          <p className="p-6 text-center text-sm text-gray-500">No open advances: every advance has been settled by a salary.</p>
+        ) : (
+          <ul className="divide-y divide-gray-100">
+            {openStaff.map((s) => (
+              <li
+                key={s.employeeID}
+                className="grid gap-2 px-4 py-3 md:grid-cols-[minmax(0,16rem)_1fr_8rem] md:items-center md:gap-4 md:px-5"
+              >
+                <div>
+                  <p className="text-sm font-semibold capitalize text-gray-900">{s.name}</p>
+                  <p className="text-xs text-gray-500">
+                    {s.lastSalary
+                      ? `Last salary ${shortDate(s.lastSalary.date)} (${inr(s.lastSalary.amount)}) · ${daysAfter(adv!.asOf, s.lastSalary.date)} days ago`
+                      : "No salary on record"}
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {s.advances.map((a) => (
+                    <span
+                      key={a._id}
+                      className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs tabular-nums ring-1 ring-inset ${
+                        a.beforeSalary ? "bg-red-50 text-red-800 ring-red-200" : "bg-amber-50 text-amber-900 ring-amber-200"
+                      }`}
+                      title={a.beforeSalary ? "Dated on or before the last salary but still an advance: check its type" : undefined}
+                    >
+                      {a.beforeSalary && <AlertTriangle size={12} />}
+                      {shortDate(a.date)} · <span className="font-semibold">{inr(a.amount)}</span>
+                      {a.receivedAt ? (
+                        <CheckCircle2 size={12} className="text-green-700" aria-label="confirmed" />
+                      ) : a.notifiedAt ? (
+                        <Clock size={12} className="text-amber-600" aria-label="awaiting confirmation" />
+                      ) : null}
+                    </span>
+                  ))}
+                </div>
+                <div className="md:text-right">
+                  <p className="text-sm font-semibold tabular-nums text-amber-800">{inr(s.total)}</p>
+                  <div className="mt-1 h-1.5 rounded-full bg-amber-100 md:ml-auto md:w-28" aria-hidden>
+                    <div className="h-full rounded-full bg-amber-500" style={{ width: `${(s.total / maxOpen) * 100}%` }} />
+                  </div>
+                  <p className="mt-0.5 text-xs text-gray-500">
+                    {s.advances.length} advance{s.advances.length === 1 ? "" : "s"}
+                  </p>
+                </div>
+              </li>
+            ))}
+            <li className="flex items-center justify-between bg-amber-50/60 px-4 py-3 text-sm font-semibold md:px-5">
+              <span className="text-gray-900">Total open</span>
+              <span className="tabular-nums text-amber-800">{inr(adv?.total || 0)}</span>
+            </li>
+          </ul>
+        )}
+        {!loading && (
+          <div className="flex flex-col gap-1 border-t border-gray-100 px-4 py-3 text-xs text-gray-500 md:flex-row md:justify-between md:px-5">
+            <span>{noAdvance.length > 0 && `No advance since last salary: ${noAdvance.map((s) => s.name).join(", ")}`}</span>
+            <span className="inline-flex shrink-0 items-center gap-3">
+              <span className="inline-flex items-center gap-1"><CheckCircle2 size={12} className="text-green-700" /> Confirmed</span>
+              <span className="inline-flex items-center gap-1"><Clock size={12} className="text-amber-600" /> Awaiting confirmation</span>
+            </span>
+          </div>
+        )}
+      </section>
+
+      <h2 className="mb-3 text-[15px] font-semibold text-gray-900">Every staff member, {monthName} {year}</h2>
 
       {/* All staff, one uniform table */}
       <div className="overflow-hidden rounded-2xl border border-gray-200 bg-white">
@@ -345,7 +612,7 @@ const Payouts = () => {
             <TableRow className="bg-gray-50 hover:bg-gray-50">
               <TableHead className="text-gray-600">Staff</TableHead>
               <TableHead className="text-right text-gray-600">Salary</TableHead>
-              <TableHead className="text-right text-gray-600">Advance</TableHead>
+              <TableHead className="text-right text-gray-600" title="Advances not yet settled by a salary">Advance</TableHead>
               <TableHead className="text-right text-gray-600">Total</TableHead>
               <TableHead className="hidden text-right text-gray-600 sm:table-cell">Payments</TableHead>
               <TableHead className="hidden text-gray-600 md:table-cell">Confirmation</TableHead>
@@ -365,6 +632,7 @@ const Payouts = () => {
                   const open = openId === s.employeeID;
                   const list = payoutsFor.get(s.employeeID) || [];
                   const asked = list.some((p) => p.notifiedAt);
+                  const paid = split.get(s.employeeID) || { salary: 0, advance: 0 };
                   return (
                     <React.Fragment key={s.employeeID}>
                       <TableRow
@@ -372,7 +640,7 @@ const Payouts = () => {
                         onClick={() => s.count && setOpenId(open ? null : s.employeeID)}
                       >
                         <TableCell className="py-3">
-                          <p className="text-base font-semibold capitalize text-gray-900">{s.name}</p>
+                          <p className="text-sm font-semibold capitalize text-gray-900">{s.name}</p>
                           <p className="text-xs text-gray-500">
                             ID {s.employeeID}
                             {s.role ? ` · ${s.role}` : ""}
@@ -386,8 +654,8 @@ const Payouts = () => {
                             </p>
                           )}
                         </TableCell>
-                        <TableCell className="text-right"><Money n={s.salary} /></TableCell>
-                        <TableCell className="text-right"><Money n={s.advance} tone="font-medium text-amber-700" /></TableCell>
+                        <TableCell className="text-right"><Money n={paid.salary} /></TableCell>
+                        <TableCell className="text-right"><Money n={paid.advance} tone="font-medium text-amber-700" /></TableCell>
                         <TableCell className="text-right"><Money n={s.total} strong /></TableCell>
                         <TableCell className="hidden text-right tabular-nums text-gray-600 sm:table-cell">
                           {s.count || <span className="text-gray-300">—</span>}
@@ -431,7 +699,7 @@ const Payouts = () => {
                                     <div className="flex flex-wrap items-center gap-2">
                                       <span className="w-14 text-sm font-medium text-gray-700">{dayLabel(p.date)}</span>
                                       <TypeBadge p={p} />
-                                      <span className="font-semibold tabular-nums text-gray-900">{inr(p.amount)}</span>
+                                      <span className="text-sm font-semibold tabular-nums text-gray-900">{inr(p.amount)}</span>
                                     </div>
                                     <ReceiptStatus p={p} />
                                   </div>
@@ -466,12 +734,12 @@ const Payouts = () => {
             <TableFooter>
               <TableRow className="bg-gray-50 font-semibold hover:bg-gray-50">
                 <TableCell>Total</TableCell>
-                <TableCell className="text-right"><Money n={sum.salary} /></TableCell>
-                <TableCell className="text-right"><Money n={sum.advance} tone="text-amber-700" /></TableCell>
-                <TableCell className="text-right"><Money n={sum.total} strong /></TableCell>
+                <TableCell className="text-right"><Money n={salaryTotal} /></TableCell>
+                <TableCell className="text-right"><Money n={advanceTotal} tone="text-amber-700" /></TableCell>
+                <TableCell className="text-right"><Money n={total} strong /></TableCell>
                 <TableCell className="hidden text-right tabular-nums sm:table-cell">{payouts.length}</TableCell>
                 <TableCell className="hidden md:table-cell">
-                  {sum.pending > 0 ? <span className="text-amber-700">{sum.pending} awaiting</span> : null}
+                  {awaiting > 0 ? <span className="text-amber-700">{awaiting} awaiting</span> : null}
                 </TableCell>
                 <TableCell className="hidden sm:table-cell" />
               </TableRow>
