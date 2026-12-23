@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useSession } from "next-auth/react";
 import toast from "react-hot-toast";
-import { RefreshCw, Loader2 } from "lucide-react";
+import { RefreshCw, Loader2, CheckCircle2 } from "lucide-react";
 import Wrapper from "@/components/Wrapper";
 import useAxiosInstance from "@/lib/hooks/useAxiosInstance";
 import { Button } from "@/components/ui/button";
@@ -29,6 +29,9 @@ type PayrollRow = {
   carriedFrom?: { year: number; month: number } | null;
   net: number;
   closed?: { at: string; by?: string; carry: number }; // this month's shortfall was carried
+  // Salary recorded the month after, plus the advances it settled (those are `advances` then).
+  paid?: { amount: number; on: string };
+  carryOver?: number; // advances given after that salary: deducted next month
 };
 
 const fmtDate = (d: string) =>
@@ -38,6 +41,8 @@ const selectCls =
   "h-11 rounded-xl border border-[#EAEAEA] bg-white pl-3 pr-10 text-[15px] font-medium text-[#0A0A0A] hover:border-[#D4D4D4] focus:border-[#2563EB] focus:outline-none focus:ring-[3px] focus:ring-[#2563EB]/15";
 const th = "border-b border-[#EAEAEA] bg-[#FAFAFA] px-2.5 py-3 text-[13px] font-medium text-[#0A0A0A]";
 const td = "border-b border-[#EAEAEA] px-2.5 py-2.5";
+
+const nextMonthName = (m: number) => MONTHS[m % 12].slice(0, 3);
 
 const PayrollPage = () => {
   const { data: session } = useSession();
@@ -154,7 +159,7 @@ const PayrollPage = () => {
             </thead>
             <tbody>
               {rows.map((r) => (
-                <tr key={r.employeeID} className="hover:bg-[#FAFAFA]">
+                <tr key={r.employeeID} className={r.paid && r.net <= 0 ? "bg-[#F0FDF4]" : "hover:bg-[#FAFAFA]"}>
                   <td className={`${td} whitespace-nowrap`}>
                     <div className="font-medium text-[#0A0A0A]">{r.name}</div>
                     <div className="text-[12px] text-[#9CA3AF]">
@@ -173,7 +178,15 @@ const PayrollPage = () => {
                     title={r.advances.map((a) => `${fmtDate(a.date)}: ${inr(a.amount)}${a.note ? ` (${a.note})` : ""}`).join("\n")}
                   >
                     {deducted(r) ? `− ${inr(deducted(r))}` : "—"}
-                    {r.advances.length > 0 && (
+                    {r.paid && r.advances.length > 0 && (
+                      <div className="text-[12px] text-[#9CA3AF]">settled by the salary</div>
+                    )}
+                    {!!r.carryOver && (
+                      <div className="text-[12px] text-[#6B7280]">
+                        {inr(r.carryOver)} given after it → {nextMonthName(month)}
+                      </div>
+                    )}
+                    {!r.paid && r.advances.length > 0 && (
                       <div className="text-[12px] text-[#9CA3AF]">
                         {r.advances.length} since {fmtDate(r.advances[0].date)}
                       </div>
@@ -186,9 +199,29 @@ const PayrollPage = () => {
                     )}
                   </td>
                   <td
-                    className={`${td} text-right font-semibold tabular-nums ${r.net < 0 && !r.closed ? "text-[#990000]" : "text-[#0A0A0A]"}`}
+                    className={`${td} text-right font-semibold tabular-nums ${r.net < 0 && !r.closed && !r.paid ? "text-[#990000]" : "text-[#0A0A0A]"}`}
                   >
-                    {r.closed ? (
+                    {r.paid ? (
+                      r.net <= 0 ? (
+                        <>
+                          <span className="inline-flex items-center gap-1 rounded-full bg-[#DCFCE7] px-2.5 py-0.5 text-[13px] text-[#15803D]">
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            Paid
+                          </span>
+                          <div className="text-[12px] font-normal text-[#6B7280]">
+                            {inr(r.paid.amount)} on {fmtDate(r.paid.on)}
+                            {r.net < 0 && ` · ${inr(-r.net)} over`}
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          {inr(r.net)}
+                          <div className="text-[12px] font-normal text-[#B45309]">
+                            still due · {inr(r.paid.amount)} paid {fmtDate(r.paid.on)}
+                          </div>
+                        </>
+                      )
+                    ) : r.closed ? (
                       <>
                         {inr(0)}
                         <div className="text-[12px] font-normal text-[#6B7280]">
@@ -255,7 +288,9 @@ const PayrollPage = () => {
           Days come from the Attendance page (save any edits there first). Full day and holiday = salary ÷ 30, half
           day = salary ÷ 60, absent = 0, using the salary in force that day. Advances are every advance not yet
           settled by a salary, as of today: recording this salary on the Payouts page turns them into salary.
-          Hover the advance to see each one. When advances exceed the pay, use Carry to next month (once the
+          Hover the advance to see each one. A month is paid by the salary recorded in the month after it,
+          together with the advances that salary settled; advances given after that salary are deducted from
+          the next month. When advances exceed the pay, use Carry to next month (once the
           month is over): the month closes with nothing to pay and the next payroll deducts the shortfall instead.
         </p>
       </div>
