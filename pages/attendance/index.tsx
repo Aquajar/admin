@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useSession } from "next-auth/react";
+import { useRouter } from "next/router";
 import toast from "react-hot-toast";
 import {
   RefreshCw,
@@ -51,10 +52,29 @@ const countOf = (days: Record<string, AttendanceStatus>) => {
 
 const fmtCount = (n: number) => (Number.isInteger(n) ? n : n.toFixed(1));
 
+// Unsaved edits, keyed "employeeID:day". null = Clear (the day goes back to the trips).
+type Edits = Record<string, AttendanceStatus | null>;
+const editKey = (employeeID: number, day: number) => `${employeeID}:${day}`;
+
+// Hover text for a cell: the mark, the day's trips and whether it was set by hand.
+const cellTitle = (row: AttendanceRow, d: number, st: AttendanceStatus | undefined, byHand: boolean) => {
+  const t = row.trips?.[String(d)];
+  const auto = row.auto?.[String(d)];
+  const parts = [st ? STATUS_META[st].name : "Not marked"];
+  if (t) {
+    const n = t.approved + t.pending;
+    parts.push(`${n} trip${n === 1 ? "" : "s"}${t.pending ? ` (${t.pending} waiting for approval)` : ""}`);
+  }
+  if (byHand) parts.push(auto ? `set by hand (vehicle log says ${STATUS_META[auto].name})` : "set by hand");
+  else if (auto) parts.push("from the vehicle log");
+  return parts.join(" · ");
+};
+
 const AttendancePage = () => {
   const { data: session } = useSession();
   const axiosInstance = useAxiosInstance(session);
   const base = process.env.NEXT_PUBLIC_API_URL;
+  const router = useRouter();
 
   const now = new Date();
   const [year, setYear] = useState(now.getFullYear());
@@ -66,6 +86,9 @@ const AttendancePage = () => {
   // a month switch is still loading.
   const [loaded, setLoaded] = useState<{ year: number; month: number } | null>(null);
   const [exporting, setExporting] = useState<"xlsx" | "pdf" | null>(null);
+  const [edits, setEdits] = useState<Edits>({});
+  const [saving, setSaving] = useState(false);
+  const dirty = Object.keys(edits).length;
   const [menu, setMenu] = useState<{
     employeeID: number;
     day: number;
@@ -100,6 +123,52 @@ const AttendancePage = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session, year, month]);
 
+  // Rows as shown: the server's marks with the unsaved edits on top.
+  const view = useMemo(
+    () =>
+      rows.map((r) => {
+        let days: Record<string, AttendanceStatus> | null = null;
+        for (let d = 1; d <= daysInMonth; d++) {
+          const k = editKey(r.employeeID, d);
+          if (!(k in edits)) continue;
+          days = days || { ...(r.days || {}) };
+          const v = edits[k] ?? r.auto?.[String(d)];
+          if (v) days[String(d)] = v;
+          else delete days[String(d)];
+        }
+        return days ? { ...r, days, ...countOf(days) } : r;
+      }),
+    [rows, edits, daysInMonth]
+  );
+
+  // Leaving with unsaved edits asks first (page reload/close and in-app navigation).
+  useEffect(() => {
+    if (!dirty) return;
+    const onUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    const onRoute = (url: string) => {
+      if (url === router.asPath || window.confirm(`Discard ${dirty} unsaved change${dirty === 1 ? "" : "s"}?`)) return;
+      router.events.emit("routeChangeError");
+      throw "Route change cancelled: unsaved attendance changes";
+    };
+    window.addEventListener("beforeunload", onUnload);
+    router.events.on("routeChangeStart", onRoute);
+    return () => {
+      window.removeEventListener("beforeunload", onUnload);
+      router.events.off("routeChangeStart", onRoute);
+    };
+  }, [dirty, router]);
+
+  // Month switch / refresh: confirm, then drop the edits.
+  const okToDiscard = () => {
+    if (!dirty) return true;
+    if (!window.confirm(`Discard ${dirty} unsaved change${dirty === 1 ? "" : "s"}?`)) return false;
+    setEdits({});
+    return true;
+  };
+
   const dayList = useMemo(
     () => Array.from({ length: daysInMonth }, (_, i) => i + 1),
     [daysInMonth]
@@ -111,48 +180,44 @@ const AttendancePage = () => {
     return wd === 0 || wd === 6;
   };
 
-  const applyStatus = async (
-    row: AttendanceRow,
-    day: number,
-    next: AttendanceStatus | null
-  ) => {
-    // Optimistic update.
-    const prevDays = { ...(row.days || {}) };
-    const newDays = { ...prevDays };
-    if (next) newDays[String(day)] = next;
-    else delete newDays[String(day)];
-    const { present, absent } = countOf(newDays);
+  // Hold an edit locally; picking what is already saved drops it.
+  const applyStatus = (row: AttendanceRow, day: number, next: AttendanceStatus | null) => {
+    const k = editKey(row.employeeID, day);
+    const byHand = !!row.manual?.[String(day)];
+    const unchanged = next === null ? !byHand : byHand && row.days?.[String(day)] === next;
+    setEdits((e) => {
+      const copy = { ...e };
+      if (unchanged) delete copy[k];
+      else copy[k] = next;
+      return copy;
+    });
+  };
 
-    setRows((rs) =>
-      rs.map((r) =>
-        r.employeeID === row.employeeID
-          ? { ...r, days: newDays, present, absent }
-          : r
-      )
+  const saveEdits = async () => {
+    const entries = Object.entries(edits);
+    if (!entries.length || !loaded) return;
+    setSaving(true);
+    const results = await Promise.allSettled(
+      entries.map(([k, status]) => {
+        const [employeeID, day] = k.split(":").map(Number);
+        const row = rows.find((r) => r.employeeID === employeeID);
+        return axiosInstance.put(`${base}/attendance/mark`, {
+          employeeID,
+          name: row?.name,
+          year: loaded.year,
+          month: loaded.month,
+          day,
+          status,
+        });
+      })
     );
-
-    try {
-      await axiosInstance.put(`${base}/attendance/mark`, {
-        employeeID: row.employeeID,
-        name: row.name,
-        year,
-        month,
-        day,
-        status: next,
-      });
-    } catch (error) {
-      console.error(error);
-      toast.error("Failed to save");
-      // Revert.
-      const reverted = countOf(prevDays);
-      setRows((rs) =>
-        rs.map((r) =>
-          r.employeeID === row.employeeID
-            ? { ...r, days: prevDays, present: reverted.present, absent: reverted.absent }
-            : r
-        )
-      );
-    }
+    // Keep only the edits that failed, so nothing is lost.
+    const failed = entries.filter((_, i) => results[i].status === "rejected");
+    await fetchData(loaded.year, loaded.month); // reload first so saved cells don't flash back
+    setEdits(Object.fromEntries(failed));
+    if (failed.length) toast.error(`${failed.length} change${failed.length === 1 ? "" : "s"} failed to save. Try again.`);
+    else toast.success("Attendance saved");
+    setSaving(false);
   };
 
   // Open the status picker anchored to the clicked cell.
@@ -179,7 +244,7 @@ const AttendancePage = () => {
     }
     setExporting(kind);
     try {
-      const sheet = { ...loaded, daysInMonth, rows };
+      const sheet = { ...loaded, daysInMonth, rows: view };
       const fileBase = `Aquajar-Attendance-${loaded.year}-${String(loaded.month).padStart(2, "0")}`;
       if (kind === "xlsx") await exportAttendanceXLSX(sheet, fileBase);
       else await exportAttendancePDF(sheet, fileBase);
@@ -194,8 +259,8 @@ const AttendancePage = () => {
 
   const canExport = !loading && rows.length > 0 && exporting === null;
 
-  const totalPresent = rows.reduce((s, r) => s + r.present, 0);
-  const totalAbsent = rows.reduce((s, r) => s + r.absent, 0);
+  const totalPresent = view.reduce((s, r) => s + r.present, 0);
+  const totalAbsent = view.reduce((s, r) => s + r.absent, 0);
 
   return (
     <Wrapper>
@@ -207,14 +272,14 @@ const AttendancePage = () => {
               Attendance
             </h1>
             <p className="text-[15px] text-[#6B7280]">
-              {MONTHS[month - 1]} {year} · click a cell to mark
+              {MONTHS[month - 1]} {year} · from the vehicle log · click a cell to change
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             <select
               value={month}
-              onChange={(e) => setMonth(Number(e.target.value))}
+              onChange={(e) => okToDiscard() && setMonth(Number(e.target.value))}
               className="h-11 w-40 rounded-xl border border-[#EAEAEA] bg-white pl-3 pr-10 text-[15px] font-medium text-[#0A0A0A] hover:border-[#D4D4D4] focus:border-[#2563EB] focus:outline-none focus:ring-[3px] focus:ring-[#2563EB]/15"
             >
               {MONTHS.map((mn, i) => (
@@ -225,7 +290,7 @@ const AttendancePage = () => {
             </select>
             <select
               value={year}
-              onChange={(e) => setYear(Number(e.target.value))}
+              onChange={(e) => okToDiscard() && setYear(Number(e.target.value))}
               className="h-11 w-[104px] rounded-xl border border-[#EAEAEA] bg-white pl-3 pr-10 text-[15px] font-medium text-[#0A0A0A] hover:border-[#D4D4D4] focus:border-[#2563EB] focus:outline-none focus:ring-[3px] focus:ring-[#2563EB]/15"
             >
               {[now.getFullYear() + 1, now.getFullYear(), now.getFullYear() - 1, now.getFullYear() - 2].map(
@@ -238,7 +303,7 @@ const AttendancePage = () => {
             </select>
             <Button
               variant="outline"
-              onClick={() => fetchData(year, month)}
+              onClick={() => okToDiscard() && fetchData(year, month)}
               title="Refresh"
               className="h-11 w-11 rounded-xl border-[#EAEAEA] p-0 text-[#6B7280] shadow-none hover:bg-[#FAFAFA]"
             >
@@ -362,7 +427,7 @@ const AttendancePage = () => {
               </tr>
             </thead>
             <tbody>
-              {rows.map((row) => (
+              {view.map((row) => (
                 <tr key={row.employeeID} className="group">
                   <td className="sticky left-0 z-10 w-52 min-w-52 border-b border-r border-[#EAEAEA] bg-white px-4 py-2 group-hover:bg-[#FAFAFA]">
                     <div className="font-medium text-[#0A0A0A]">{row.name}</div>
@@ -379,6 +444,11 @@ const AttendancePage = () => {
                   {dayList.map((d) => {
                     const st = row.days?.[String(d)];
                     const meta = st ? STATUS_META[st] : null;
+                    const k = editKey(row.employeeID, d);
+                    const edited = k in edits;
+                    const byHand = edited ? edits[k] !== null : !!row.manual?.[String(d)];
+                    // Dot = a hand-set mark that differs from what the vehicle log says.
+                    const overrides = byHand && !!row.auto?.[String(d)] && row.auto[String(d)] !== st;
                     return (
                       <td
                         key={d}
@@ -387,12 +457,14 @@ const AttendancePage = () => {
                         <button
                           type="button"
                           onClick={(e) => openMenu(e, row, d)}
-                          title={meta ? meta.name : "Click to mark"}
-                          className={`flex h-9 w-10 items-center justify-center text-[12px] font-semibold transition hover:brightness-95 ${
+                          title={cellTitle(row, d, st, byHand) + (edited ? " · not saved" : "")}
+                          className={`relative flex h-9 w-10 items-center justify-center text-[12px] font-semibold transition hover:brightness-95 ${
                             !meta ? "hover:bg-[#F5F5F5]" : ""
                           } ${
                             menu?.employeeID === row.employeeID && menu?.day === d
                               ? "ring-2 ring-inset ring-[#2563EB]"
+                              : edited
+                              ? "ring-2 ring-inset ring-[#F59E0B]"
                               : ""
                           }`}
                           style={
@@ -402,6 +474,9 @@ const AttendancePage = () => {
                           }
                         >
                           {meta ? meta.label : ""}
+                          {overrides && (
+                            <span className="absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-[#0A0A0A]/60" />
+                          )}
                         </button>
                       </td>
                     );
@@ -425,9 +500,40 @@ const AttendancePage = () => {
         </div>
 
         <p className="text-[13px] text-[#9CA3AF]">
-          Tip: click a day to pick Present / Absent / Half day / Holiday.
-          Changes save automatically.
+          Marks come from the vehicle log: 3 or more trips in a day = Present,
+          1–2 trips = Half day, no trip = Absent once the shift is over. Trips
+          waiting for approval count; rejected ones and trips with 10 or fewer
+          jars out don&apos;t. Managers and
+          days before 1 Nov 2026 are marked by hand. A mark you set by hand
+          wins (a dot shows where it differs from the trips); Clear hands the
+          day back to the vehicle log. Hover a cell to see its trips.
         </p>
+
+        {dirty > 0 && (
+          <div className="sticky bottom-4 z-30 mx-auto flex w-full max-w-xl items-center justify-between gap-3 rounded-2xl border border-[#EAEAEA] bg-white px-4 py-3 shadow-[0_8px_24px_rgba(0,0,0,0.12)]">
+            <span className="text-[14px] font-medium text-[#0A0A0A]">
+              {dirty} unsaved change{dirty === 1 ? "" : "s"}
+            </span>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="outline"
+                disabled={saving}
+                onClick={() => setEdits({})}
+                className="h-10 rounded-xl border-[#EAEAEA] px-4 text-[14px] shadow-none"
+              >
+                Discard
+              </Button>
+              <Button
+                disabled={saving}
+                onClick={saveEdits}
+                className="h-10 rounded-xl bg-[#2563EB] px-4 text-[14px] font-medium text-white shadow-none hover:bg-[#1D4ED8]"
+              >
+                {saving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                Save changes
+              </Button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Status picker */}
@@ -472,7 +578,9 @@ const AttendancePage = () => {
               <span className="inline-flex h-5 w-6 items-center justify-center rounded border border-[#EAEAEA] text-[11px] text-[#9CA3AF]">
                 —
               </span>
-              Clear
+              {rows.find((r) => r.employeeID === menu.employeeID)?.auto?.[String(menu.day)]
+                ? "Use vehicle log"
+                : "Clear"}
             </button>
           </div>
         </>

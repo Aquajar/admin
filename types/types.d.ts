@@ -140,7 +140,10 @@ export interface AttendanceRow {
   name: string;
   type?: string;
   status?: string;
-  days: Record<string, AttendanceStatus>;
+  days: Record<string, AttendanceStatus>; // effective mark: by hand, else from trips
+  auto?: Record<string, AttendanceStatus>; // what the vehicle log says
+  manual?: Record<string, boolean>; // days an admin set by hand
+  trips?: Record<string, { approved: number; pending: number }>;
   present: number;
   absent: number;
 }
@@ -149,6 +152,8 @@ export interface AttendanceResponse {
   year: number;
   month: number;
   daysInMonth: number;
+  from?: string; // first day the vehicle log decides attendance
+  fullDayTrips?: number;
   rows: AttendanceRow[];
 }
 
