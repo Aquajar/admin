@@ -149,6 +149,28 @@ const LogStatus = ({ log }: { log: VehicleLog }) => (
   </Pill>
 );
 
+// Clean or Check: whether "Approve clean trips" would take this waiting entry, and why not.
+const isClean = (l: VehicleLog) => l.check?.issues.length === 0;
+const CheckStatus = ({ log }: { log: VehicleLog }) =>
+  log.check ? (
+    <>
+      <Pill tone={isClean(log) ? "green" : "orange"}>{isClean(log) ? "Clean" : "Check"}</Pill>
+      {log.check.issues.map((i) => (
+        <div key={i} className="mt-1 text-xs text-orange-700">
+          {REASONS[i] || i}
+        </div>
+      ))}
+      {log.check.notes.map((n) => (
+        <div key={n} className="mt-1 text-xs text-[#6B7280]">
+          {n}
+        </div>
+      ))}
+    </>
+  ) : null;
+
+// Trips approved per request, so a long queue never runs into the server's time limit.
+const BULK_SIZE = 20;
+
 type Tab = "all" | "pending" | "attention" | "approved" | "rejected";
 const TABS: { key: Tab; label: string }[] = [
   { key: "all", label: "All" },
@@ -219,6 +241,9 @@ const VehicleLogPage = () => {
   const [kind, setKind] = useState(saved.kind || "");
   const [day, setDay] = useState(saved.day || ""); // YYYY-MM-DD: only that day's trips
   const [reviewing, setReviewing] = useState<string | null>(null);
+  // The clean trips being confirmed, fixed when the dialog opens so the count can't shift under it.
+  const [bulkTarget, setBulkTarget] = useState<VehicleLog[] | null>(null);
+  const [bulkDone, setBulkDone] = useState<number | null>(null); // trips sent so far while approving
 
   const tableScrollRef = useRef<HTMLDivElement>(null);
 
@@ -328,6 +353,7 @@ const VehicleLogPage = () => {
         : tab === "attention"
           ? monthRows.filter(needsAttention)
           : monthRows.filter((l) => (l.status || "approved") === tab);
+  const cleanRows = pendingRows.filter(isClean);
   const counts: Partial<Record<Tab, number>> = {
     pending: pendingRows.length,
     attention: monthRows.filter(needsAttention).length,
@@ -350,6 +376,29 @@ const VehicleLogPage = () => {
       toast.error(e?.response?.data?.error?.message || "Failed to update");
     } finally {
       setReviewing(null);
+    }
+  };
+
+  const approveClean = async () => {
+    const ids = (bulkTarget || []).map((l) => l._id);
+    let approved = 0;
+    const skipped: { id: string; reason: string }[] = [];
+    try {
+      for (let i = 0; i < ids.length; i += BULK_SIZE) {
+        setBulkDone(i);
+        const { data } = await axiosInstance.post(`${base}/vehicle-log/bulk-approve`, { ids: ids.slice(i, i + BULK_SIZE) });
+        approved += data.approved;
+        skipped.push(...data.skipped);
+      }
+      if (approved) toast.success(`${approved} ${approved === 1 ? "trip" : "trips"} approved`);
+      if (skipped.length)
+        toast.error(`${skipped.length} not approved. ${REASONS[skipped[0].reason] || skipped[0].reason}`, { duration: 8000 });
+    } catch (e: any) {
+      toast.error(`Stopped after ${approved} approved. ${e?.response?.data?.error?.message || "Check your connection and try again."}`, { duration: 8000 });
+    } finally {
+      setBulkDone(null);
+      setBulkTarget(null);
+      refreshAll();
     }
   };
 
@@ -508,6 +557,16 @@ const VehicleLogPage = () => {
                   Clear
                 </Button>
               )}
+              {tab === "pending" && pendingRows.length > 0 && (
+                <Button
+                  disabled={!cleanRows.length || bulkDone !== null}
+                  onClick={() => setBulkTarget(cleanRows)}
+                  className="h-9 rounded-full bg-green-600 px-4 text-sm font-medium text-white shadow-none hover:bg-green-700"
+                >
+                  <Check className="mr-1 h-4 w-4" />
+                  Approve clean trips ({cleanRows.length})
+                </Button>
+              )}
             </div>
           </div>
 
@@ -603,8 +662,8 @@ const VehicleLogPage = () => {
                       <TableCell className="px-3 py-3">
                         <GpsStatus log={log} />
                       </TableCell>
-                      <TableCell className="px-3 py-3">
-                        <LogStatus log={log} />
+                      <TableCell className={`px-3 py-3 ${log.check ? "min-w-[230px]" : ""}`}>
+                        <LogStatus log={log} /> <CheckStatus log={log} />
                         {log.status === "rejected" && log.rejectReason && (
                           <div className="mt-1 max-w-[180px] text-xs text-red-700">Reason: {log.rejectReason}</div>
                         )}
@@ -825,6 +884,14 @@ const VehicleLogPage = () => {
               <dd>
                 <GpsStatus log={reviewTarget} />
               </dd>
+              {reviewTarget.check && (
+                <>
+                  <dt className="text-[#6B7280]">Checks</dt>
+                  <dd>
+                    <CheckStatus log={reviewTarget} />
+                  </dd>
+                </>
+              )}
             </dl>
           )}
           {rejecting && (
@@ -883,6 +950,38 @@ const VehicleLogPage = () => {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* Approve every clean trip on screen */}
+      <AlertDialog open={!!bulkTarget} onOpenChange={(o) => !o && bulkDone === null && setBulkTarget(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              Approve {bulkTarget?.length} clean {bulkTarget?.length === 1 ? "trip" : "trips"}?
+            </AlertDialogTitle>
+            <AlertDialogDescription asChild>
+              <div className="space-y-2">
+                <p>Approved trips are paid. Each one is checked again before it is approved.</p>
+                <ul className="list-disc space-y-1 pl-5">
+                  {bulkTarget && filtersOn && <li>Only trips matching your filters are included.</li>}
+                  {bulkTarget?.some((l) => !l.returned) && (
+                    <li>{bulkTarget.filter((l) => !l.returned).length} have no Return entered yet.</li>
+                  )}
+                  {pendingRows.length > cleanRows.length && (
+                    <li>{pendingRows.length - cleanRows.length} marked Check stay in To review.</li>
+                  )}
+                </ul>
+              </div>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={bulkDone !== null}>Cancel</AlertDialogCancel>
+            <Button disabled={bulkDone !== null} onClick={approveClean} className="bg-green-600 text-white hover:bg-green-700">
+              {bulkDone !== null && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              {bulkDone !== null ? `Approving ${bulkDone} of ${bulkTarget?.length}…` : "Approve"}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {/* Delete confirm */}
       <AlertDialog

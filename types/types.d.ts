@@ -217,6 +217,8 @@ export interface VehicleLog {
   gps?: { reasonCodes: string[]; severity: string; distanceKm: number } | null;
   // Does the staff phones' GPS back up a QR / admin entry?
   gpsCheck?: { state: "match" | "waiting" | "mismatch"; reason?: string } | null;
+  // Corrupt-entry checks on a waiting entry: any issue keeps it out of bulk approval.
+  check?: { issues: string[]; notes: string[] };
   createdAt?: string;
   updatedAt?: string;
 }
