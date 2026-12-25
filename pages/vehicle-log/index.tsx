@@ -392,7 +392,7 @@ const VehicleLogPage = () => {
       }
       if (approved) toast.success(`${approved} ${approved === 1 ? "trip" : "trips"} approved`);
       if (skipped.length)
-        toast.error(`${skipped.length} not approved. ${REASONS[skipped[0].reason] || skipped[0].reason}`, { duration: 8000 });
+        toast.error(`${skipped.length} not approved. ${skipped[0].reason.split("; ").map((r) => REASONS[r] || r).join(", ")}`, { duration: 8000 });
     } catch (e: any) {
       toast.error(`Stopped after ${approved} approved. ${e?.response?.data?.error?.message || "Check your connection and try again."}`, { duration: 8000 });
     } finally {
