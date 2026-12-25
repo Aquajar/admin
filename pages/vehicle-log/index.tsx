@@ -181,7 +181,7 @@ const TABS: { key: Tab; label: string }[] = [
 ];
 
 const COLUMNS = [
-  "#", "Date", "Dep.", "Arr.", "Staff", "Location", "Vehicle", "QR", "GPS", "Status",
+  "#", "Date", "Status", "Dep.", "Arr.", "Staff", "Location", "Vehicle", "QR", "GPS",
   "Out", "Return", "Engaged", "Filled", "Empty", "Recorded", "Cash", "Actions",
 ];
 const NUMERIC = ["Out", "Return", "Engaged", "Filled", "Empty", "Recorded", "Cash"];
@@ -557,7 +557,7 @@ const VehicleLogPage = () => {
                   Clear
                 </Button>
               )}
-              {tab === "pending" && pendingRows.length > 0 && (
+              {(tab === "all" || tab === "pending") && pendingRows.length > 0 && (
                 <Button
                   disabled={!cleanRows.length || bulkDone !== null}
                   onClick={() => setBulkTarget(cleanRows)}
@@ -603,6 +603,12 @@ const VehicleLogPage = () => {
                       <TableCell className="px-3 py-3 text-[#9CA3AF]">{idx + 1}</TableCell>
                       <TableCell className="whitespace-nowrap px-3 py-3 font-medium text-[#0A0A0A]">
                         {fmtDate(log.date)}
+                      </TableCell>
+                      <TableCell className={`px-3 py-3 ${log.check ? "min-w-[230px]" : ""}`}>
+                        <LogStatus log={log} /> <CheckStatus log={log} />
+                        {log.status === "rejected" && log.rejectReason && (
+                          <div className="mt-1 max-w-[180px] text-xs text-red-700">Reason: {log.rejectReason}</div>
+                        )}
                       </TableCell>
                       <TableCell className="whitespace-nowrap px-3 py-3 text-[#6B7280]">
                         {log.departureTime || "—"}
@@ -661,12 +667,6 @@ const VehicleLogPage = () => {
                       </TableCell>
                       <TableCell className="px-3 py-3">
                         <GpsStatus log={log} />
-                      </TableCell>
-                      <TableCell className={`px-3 py-3 ${log.check ? "min-w-[230px]" : ""}`}>
-                        <LogStatus log={log} /> <CheckStatus log={log} />
-                        {log.status === "rejected" && log.rejectReason && (
-                          <div className="mt-1 max-w-[180px] text-xs text-red-700">Reason: {log.rejectReason}</div>
-                        )}
                       </TableCell>
                       <TableCell className="px-3 py-3 text-right text-[#0A0A0A]">{log.out ?? "—"}</TableCell>
                       <TableCell className="px-3 py-3 text-right text-[#0A0A0A]">{log.returned}</TableCell>
@@ -962,6 +962,7 @@ const VehicleLogPage = () => {
               <div className="space-y-2">
                 <p>Approved trips are paid. Each one is checked again before it is approved.</p>
                 <ul className="list-disc space-y-1 pl-5">
+                  {tab === "all" && !day && <li>Waiting trips from every month are included, not only {monthLabel(month)}.</li>}
                   {bulkTarget && filtersOn && <li>Only trips matching your filters are included.</li>}
                   {bulkTarget?.some((l) => !l.returned) && (
                     <li>{bulkTarget.filter((l) => !l.returned).length} have no Return entered yet.</li>
