@@ -15,6 +15,7 @@ import {
   X,
   MapPin,
   ClipboardCheck,
+  CheckCheck,
 } from "lucide-react";
 import Link from "next/link";
 import useRefreshTokenRotation from "@/lib/hooks/useRefreshToken";
@@ -244,6 +245,7 @@ const VehicleLogPage = () => {
   // The clean trips being confirmed, fixed when the dialog opens so the count can't shift under it.
   const [bulkTarget, setBulkTarget] = useState<VehicleLog[] | null>(null);
   const [bulkDone, setBulkDone] = useState<number | null>(null); // trips sent so far while approving
+  const [bulkAll, setBulkAll] = useState(false); // Approve all: trips marked Check are approved too
 
   const tableScrollRef = useRef<HTMLDivElement>(null);
 
@@ -386,7 +388,7 @@ const VehicleLogPage = () => {
     try {
       for (let i = 0; i < ids.length; i += BULK_SIZE) {
         setBulkDone(i);
-        const { data } = await axiosInstance.post(`${base}/vehicle-log/bulk-approve`, { ids: ids.slice(i, i + BULK_SIZE) });
+        const { data } = await axiosInstance.post(`${base}/vehicle-log/bulk-approve`, { ids: ids.slice(i, i + BULK_SIZE), all: bulkAll });
         approved += data.approved;
         skipped.push(...data.skipped);
       }
@@ -560,11 +562,28 @@ const VehicleLogPage = () => {
               {(tab === "all" || tab === "pending") && pendingRows.length > 0 && (
                 <Button
                   disabled={!cleanRows.length || bulkDone !== null}
-                  onClick={() => setBulkTarget(cleanRows)}
+                  onClick={() => {
+                    setBulkAll(false);
+                    setBulkTarget(cleanRows);
+                  }}
                   className="h-9 rounded-full bg-green-600 px-4 text-sm font-medium text-white shadow-none hover:bg-green-700"
                 >
                   <Check className="mr-1 h-4 w-4" />
                   Approve clean trips ({cleanRows.length})
+                </Button>
+              )}
+              {(tab === "all" || tab === "pending") && pendingRows.length > 0 && (
+                <Button
+                  variant="outline"
+                  disabled={bulkDone !== null}
+                  onClick={() => {
+                    setBulkAll(true);
+                    setBulkTarget(pendingRows);
+                  }}
+                  className="h-9 rounded-full border-green-600 px-4 text-sm font-medium text-green-700 shadow-none hover:bg-green-50"
+                >
+                  <CheckCheck className="mr-1 h-4 w-4" />
+                  Approve all ({pendingRows.length})
                 </Button>
               )}
             </div>
@@ -956,11 +975,17 @@ const VehicleLogPage = () => {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              Approve {bulkTarget?.length} clean {bulkTarget?.length === 1 ? "trip" : "trips"}?
+              Approve {bulkAll ? "all " : ""}
+              {bulkTarget?.length} {bulkAll ? "" : "clean "}
+              {bulkTarget?.length === 1 ? "trip" : "trips"}?
             </AlertDialogTitle>
             <AlertDialogDescription asChild>
               <div className="space-y-2">
-                <p>Approved trips are paid. Each one is checked again before it is approved.</p>
+                <p>
+                  {bulkAll
+                    ? "Approved trips are paid. Every waiting trip is approved, including those marked Check."
+                    : "Approved trips are paid. Each one is checked again before it is approved."}
+                </p>
                 <ul className="list-disc space-y-1 pl-5">
                   {tab === "all" && !day && <li>Waiting trips from every month are included, not only {monthLabel(month)}.</li>}
                   {bulkTarget && filtersOn && <li>Only trips matching your filters are included.</li>}
@@ -968,7 +993,10 @@ const VehicleLogPage = () => {
                     <li>{bulkTarget.filter((l) => !l.returned).length} have no Return entered yet.</li>
                   )}
                   {pendingRows.length > cleanRows.length && (
-                    <li>{pendingRows.length - cleanRows.length} marked Check stay in To review.</li>
+                    <li>
+                      {pendingRows.length - cleanRows.length} marked Check{" "}
+                      {bulkAll ? "will be approved without fixing their issues." : "stay in To review."}
+                    </li>
                   )}
                 </ul>
               </div>
